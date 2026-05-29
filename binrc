@@ -62,3 +62,32 @@ function killport() {
     lsof -ti tcp:$1 | xargs kill
 }
 
+battery() {
+	local out pct batt_status idx chars color_code RESET
+    local GREEN="\033[0;32m"
+    local YELLOW="\033[0;33m"
+    local RED="\033[0;31m"
+    local WHITE="\033[0;37m"
+    RESET="\033[0m"
+    # Extract data from pmset
+    out=$(pmset -g batt | awk -F';' 'NR==2 {print $1, $2}')
+    pct=$(echo "$out" | awk -F'\t' '{print $2}' | tr -d '% ')
+    batt_status=$(echo "$out" | awk '{print $NF}')
+    if [[ "$batt_status" == *"charged"* ]]; then
+        pct=100
+    fi
+    chars=( ▁ ▂ ▃ ▄ ▅ ▆ ▇ █ )
+    idx=$(( ((pct - 1) * 8 / 100) + 1 ))
+    if [[ "$batt_status" == *"charging"* ]] || [[ "$batt_status" == *"charged"* ]]; then
+        color_code=$GREEN
+    elif (( pct < 10 )); then
+        color_code=$RED
+    elif (( pct < 25 )); then
+        color_code=$YELLOW
+    else
+        color_code=$WHITE 
+    fi
+    printf "${color_code}${chars[idx]}${RESET} ${pct}%%\n"
+}
+
+
