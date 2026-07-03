@@ -210,6 +210,29 @@ require("lazy").setup({
     build = ':lua require("go.install").update_all_sync()'
   },
 
+  -- Keybinding hints
+  {
+    "folke/which-key.nvim",
+    lazy = false,
+    opts = {
+      spec = {
+        { "<leader>g", group = "[G]o" },
+        { "<leader>s", group = "[S]earch" },
+        { "<leader>v", group = "[V]ertical Split" },
+        { "<C-w>", group = "windows" },
+        { "g", group = "goto" },
+        { "[", group = "previous" },
+        { "]", group = "next" },
+      },
+    },
+    config = function(_, opts)
+      require("which-key").setup(opts)
+      vim.keymap.set("n", "<leader>?", function()
+        vim.cmd("WhichKey n <leader>")
+      end, { desc = "Show Leader Keymaps" })
+    end,
+  },
+
   -- Fuzzy Finder (Telescope)
   {
     "nvim-telescope/telescope.nvim",
@@ -339,106 +362,28 @@ vim.o.shiftwidth = 4
 vim.o.softtabstop = 4
 vim.o.timeoutlen = 800
 
-local cheatsheet = {
-  global = {
-    { "Space ?", "open this cheatsheet" },
-    { "Space f", "format the current buffer with LSP" },
-    { "Space d", "show diagnostic text for the current line" },
-    { "[d / ]d", "jump to previous / next diagnostic" },
-    { "gd", "go to definition in the current window" },
-    { "Space vd", "open definition in a vertical split" },
-    { "Space sd", "open definition in a horizontal split" },
-    { "K", "show hover docs" },
-    { "Space rn", "rename symbol" },
-    { "Space ca", "show code actions" },
-    { "Space sf", "search files" },
-    { "Space sg", "search text with grep" },
-    { "Space sb", "search open buffers" },
-    { "Ctrl-w h/j/k/l", "move between split panes" },
-    { "Ctrl-w =", "make split panes equal size" },
-    { ":Format", "format the current buffer with LSP" },
-    { ":Outline", "toggle symbol outline" },
-  },
-  by_filetype = {
-    go = {
-      { ":GoTestFunc", "run the test under the cursor" },
-      { ":GoTestFile", "run tests in the current file" },
-      { ":GoTestPkg", "run tests in the current package" },
-      { ":GoFillStruct", "fill a Go struct literal" },
-      { ":GoImpl", "generate interface method stubs" },
-      { ":GoAddTag", "add struct field tags" },
-    },
-    markdown = {
-      { "]c / [c", "next / previous EPUB chapter" },
-      { "gt", "show EPUB table of contents" },
-      { "Space m", "pick a more precise Mood Atlas synonym" },
-    },
-  },
-}
-
-local function show_cheatsheet()
-  local filetype = vim.bo.filetype
-  local lines = { "Cheatsheet", "" }
-
-  local function append_section(title, entries)
-    if not entries or vim.tbl_isempty(entries) then
-      return
-    end
-
-    table.insert(lines, title)
-    table.insert(lines, string.rep("-", #title))
-
-    for _, entry in ipairs(entries) do
-      table.insert(lines, string.format("  %-18s %s", entry[1], entry[2]))
-    end
-
-    table.insert(lines, "")
-  end
-
-  append_section("Basics", cheatsheet.global)
-  append_section(filetype:upper(), cheatsheet.by_filetype[filetype])
-  table.insert(lines, "Press q or Esc to close.")
-
-  local width = math.min(78, vim.o.columns - 4)
-  local height = math.min(#lines, vim.o.lines - 6)
-  local row = math.floor((vim.o.lines - height) / 2)
-  local col = math.floor((vim.o.columns - width) / 2)
-
-  local bufnr = vim.api.nvim_create_buf(false, true)
-  vim.bo[bufnr].bufhidden = "wipe"
-  vim.bo[bufnr].filetype = "markdown"
-
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-  vim.bo[bufnr].modifiable = false
-
-  local win = vim.api.nvim_open_win(bufnr, true, {
-    relative = "editor",
-    width = width,
-    height = height,
-    row = row,
-    col = col,
-    style = "minimal",
-    border = "rounded",
-    title = " Cheatsheet ",
-    title_pos = "center",
-  })
-
-  vim.wo[win].wrap = false
-  vim.keymap.set("n", "q", "<cmd>close<CR>", { buffer = bufnr, silent = true })
-  vim.keymap.set("n", "<Esc>", "<cmd>close<CR>", { buffer = bufnr, silent = true })
-end
-
-vim.api.nvim_create_user_command("Cheatsheet", show_cheatsheet, {
-  desc = "Show a configurable Vim cheatsheet",
-})
-vim.keymap.set("n", "<leader>?", show_cheatsheet, { desc = "Show Cheatsheet" })
-
 -- Markdown Settings
 vim.api.nvim_create_autocmd("FileType", {
   pattern = "markdown",
   callback = function()
     vim.opt_local.textwidth = 80
     vim.opt_local.spell = true
+  end,
+})
+
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "go",
+  callback = function(ev)
+    local function nmap(keys, command, desc)
+      vim.keymap.set("n", keys, command, { buffer = ev.buf, desc = "Go: " .. desc })
+    end
+
+    nmap("<leader>gt", "<cmd>GoTestFunc<CR>", "[T]est Function")
+    nmap("<leader>gT", "<cmd>GoTestFile<CR>", "[T]est File")
+    nmap("<leader>gp", "<cmd>GoTestPkg<CR>", "Test [P]ackage")
+    nmap("<leader>gf", "<cmd>GoFillStruct<CR>", "[F]ill Struct")
+    nmap("<leader>gi", "<cmd>GoImpl<CR>", "[I]mplement Interface")
+    nmap("<leader>ga", "<cmd>GoAddTag<CR>", "[A]dd Struct Tags")
   end,
 })
 
