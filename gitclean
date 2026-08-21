@@ -14,6 +14,9 @@ blog info "If you don't prune, gitclean may miss deletable branches."
 gum confirm "   Prune remote branches?" && git remote prune origin || blog warn "Skipped pruning."
 echo ""
 
+# Remove stale worktree registrations before checking whether branches are in use.
+git worktree prune
+
 # For branches with no more remote ref...
 for branch in $(git for-each-ref --format='%(push:trackshort)%(push:lstrip=3)' refs/heads/ | grep -wv master | grep "^\w")
 do
