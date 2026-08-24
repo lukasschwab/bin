@@ -27,12 +27,19 @@ require("lazy").setup({
   {
     "nvim-treesitter/nvim-treesitter",
     build = ":TSUpdate",
-    main = "nvim-treesitter.config",
-    opts = {
-      ensure_installed = { "go", "python", "lua", "markdown", "markdown_inline", "json", "csv" },
-      highlight = { enable = true },
-      indent = { enable = true },
-    },
+    config = function()
+      local languages = { "go", "python", "lua", "markdown", "markdown_inline", "diff", "json", "csv" }
+
+      require("nvim-treesitter").install(languages)
+
+      vim.api.nvim_create_autocmd("FileType", {
+        pattern = { "go", "python", "lua", "markdown", "json", "csv" },
+        callback = function(args)
+          pcall(vim.treesitter.start, args.buf)
+          vim.bo[args.buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+        end,
+      })
+    end,
   },
 
   {
