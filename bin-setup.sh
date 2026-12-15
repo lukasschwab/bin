@@ -58,7 +58,7 @@ brew install --cask \
 # Directories
 # -----------------------------------------------------------------------------
 mkdir -p ~/Programming
-mkdir -p ~/.config/nvim
+mkdir -p ~/.config/nvim/lua
 
 # -----------------------------------------------------------------------------
 # Oh My Zsh
@@ -82,6 +82,7 @@ fi
 # Dotfiles (symlinks)
 # -----------------------------------------------------------------------------
 # Neovim config
+ln -sf "$SCRIPT_DIR/dotfiles/nvim/lua/neovim_agent.lua" ~/.config/nvim/lua/neovim_agent.lua
 ln -sf "$SCRIPT_DIR/dotfiles/nvim/init.lua" ~/.config/nvim/init.lua
 
 # Zsh theme

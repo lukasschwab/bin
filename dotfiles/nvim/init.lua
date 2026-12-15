@@ -36,7 +36,8 @@ require("lazy").setup({
         pattern = { "go", "python", "lua", "markdown", "json", "csv" },
         callback = function(args)
           pcall(vim.treesitter.start, args.buf)
-          vim.bo[args.buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+          -- Unclear what value this provides at this juncture; incidental addition in an LLM bugfix.
+		  -- vim.bo[args.buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
         end,
       })
     end,
@@ -375,6 +376,9 @@ vim.api.nvim_create_autocmd("FileType", {
   callback = function()
     vim.opt_local.textwidth = 80
     vim.opt_local.spell = true
+    vim.opt_local.foldmethod = "expr"
+    vim.opt_local.foldexpr = "v:lua.vim.treesitter.foldexpr()"
+    vim.opt_local.foldlevel = 99
   end,
 })
 
@@ -397,3 +401,5 @@ vim.api.nvim_create_autocmd("FileType", {
 -- Remap for dealing with word wrap
 vim.keymap.set("n", "k", "v:count == 0 ? 'gk' : 'k'", { expr = true, silent = true })
 vim.keymap.set("n", "j", "v:count == 0 ? 'gj' : 'j'", { expr = true, silent = true })
+
+require("neovim_agent").setup()
