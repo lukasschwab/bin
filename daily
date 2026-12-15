@@ -1,0 +1,131 @@
+#!/bin/zsh -f
+# Open the active Obsidian vault's daily notes in ${EDITOR:-nvim}.
+#
+# Usage:
+#   daily            Open today's note
+#   daily -N         Open the note from N calendar days ago (including 0)
+#   daily --select   Pick a date in fzf with a Neovim preview
+#
+# If you need a filepath:
+#	datepick | awk -v vault="$(obsidian vault info=path)" '{ print vault "/" $0 ".md" }'
+
+daily_preview_source() {
+    cat <<'LUA'
+-- Render Neovim's screen as ANSI text for fzf, including plugin decorations.
+local columns = math.max(12, tonumber(vim.env.FZF_PREVIEW_COLUMNS) or 80)
+vim.o.columns = columns
+vim.o.laststatus = 0
+vim.o.cmdheight = 0
+vim.o.showtabline = 0
+vim.wo.winbar = ""
+vim.wo.number = false
+vim.wo.relativenumber = false
+vim.wo.signcolumn = "no"
+vim.wo.foldcolumn = "0"
+vim.opt.fillchars:append({ eob = " " })
+
+-- Finish parsing Markdown and its inline syntax before reading the screen.
+local parser = vim.treesitter.get_parser(0)
+if parser then
+  parser:parse(true)
+end
+vim.cmd("redraw!")
+local rows = vim.api.nvim_win_text_height(0, {}).all
+vim.o.lines = math.max(2, rows)
+
+-- Inspect the drawn cells to get composed colors for Tree-sitter and extmarks.
+local inspect_cell = vim.api.nvim__inspect_cell
+if inspect_cell then
+  inspect_cell(1, 0, 0) -- Enable detailed highlight state before redrawing.
+end
+vim.cmd("redraw!")
+
+local function ansi_color(code, rgb)
+  local red = math.floor(rgb / 65536)
+  local green = math.floor(rgb / 256) % 256
+  local blue = rgb % 256
+  return string.format("%d;2;%d;%d;%d", code, red, green, blue)
+end
+
+local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+local function ansi_style(hl)
+  local codes = { "0" }
+  local fg = hl.foreground or normal.fg
+  if fg then table.insert(codes, ansi_color(38, fg)) end
+  if hl.background then table.insert(codes, ansi_color(48, hl.background)) end
+  if hl.bold then table.insert(codes, "1") end
+  if hl.italic then table.insert(codes, "3") end
+  if hl.underline or hl.undercurl then table.insert(codes, "4") end
+  if hl.reverse then table.insert(codes, "7") end
+  if hl.strikethrough then table.insert(codes, "9") end
+  return "\27[" .. table.concat(codes, ";") .. "m"
+end
+
+local styles = {}
+for row = 1, math.min(rows, vim.api.nvim_win_get_height(0)) do
+  local last_col = columns
+  while last_col > 0 and vim.fn.screenstring(row, last_col) == " " do
+    last_col = last_col - 1
+  end
+
+  local chunks = {}
+  local previous_attr
+  for col = 1, last_col do
+    local attr = vim.fn.screenattr(row, col)
+    if inspect_cell and attr ~= previous_attr then
+      styles[attr] = styles[attr] or ansi_style(inspect_cell(1, row - 1, col - 1)[2])
+      table.insert(chunks, styles[attr])
+      previous_attr = attr
+    end
+    table.insert(chunks, vim.fn.screenstring(row, col))
+  end
+  io.stdout:write(table.concat(chunks), "\27[0m\n")
+end
+LUA
+}
+
+arg=${1--0}
+if (( $# > 1 )) || [[ $arg != --select && $arg != -<-> ]]; then
+    print -u2 'Usage: daily [-N | --select]'
+    exit 2
+fi
+
+vault=$(obsidian vault info=path) && [[ -n $vault ]] || exit 1
+today=$(obsidian daily:path) && [[ -n $today ]] || exit 1
+today="$vault/$today"
+if [[ ${arg//0/} == - ]]; then
+    exec "${EDITOR:-nvim}" "$today"
+fi
+
+date_pattern='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+if [[ ${today:t} != ${~date_pattern}.md ]]; then
+    print -u2 'daily: day offsets and selection require YYYY-MM-DD.md note names'
+    exit 1
+fi
+note_dir=${today:h}
+
+if [[ $arg == --select ]]; then
+    dates=("$note_dir"/${~date_pattern}.md(N-.On:t:r))
+    if (( ${#dates} == 0 )); then
+        print -u2 -- "daily: no daily notes in $note_dir"
+        exit 1
+    fi
+    # Let fzf display Neovim's syntax colors even when the shell sets NO_COLOR.
+    note_date=$(
+        printf '%s\n' "${dates[@]}" |
+            NO_COLOR= DAILY_NOTE_DIR="$note_dir" DAILY_PREVIEW_LUA="$(daily_preview_source)" fzf \
+                --prompt='Daily note> ' --layout=reverse --no-sort --no-multi \
+                --with-shell='/bin/sh -c' --preview-window='right,80%' \
+                --preview='exec nvim --headless -n -i NONE -R \
+                    -c "lua assert(loadstring(vim.env.DAILY_PREVIEW_LUA, [[daily preview]]))()" -c "qa!" -- "$DAILY_NOTE_DIR"/{}.md'
+    ) || exit
+else
+    note_date=$(date -v"${arg}d" +%F) || exit
+fi
+
+note="$note_dir/$note_date.md"
+if [[ ! -f $note ]]; then
+    print -u2 -- "daily: no note for $note_date"
+    exit 1
+fi
+exec "${EDITOR:-nvim}" "$note"
