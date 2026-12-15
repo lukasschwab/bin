@@ -1,18 +1,229 @@
-#!/bin/bash
-# List GitHub contributions (commits) by a given user in a given organization.
-#
-# Uses:
-# 	+ gh: https://cli.github.com/
-# 	+ gum: https://github.com/charmbracelet/gum
-# 	+ jq: https://jqlang.org/
+#!/usr/bin/env python3
+"""Export authored commits indexed by GitHub Search, without its 1,000-result cap.
 
-set -euo pipefail
+Usage: contributions [ORG [AUTHOR]] [--output PATH]
+With no arguments, choose an organization and author interactively.
+Requires gh; interactive prompts also require gum.
+Only commits visible to GitHub Search and the authenticated user are included.
+"""
 
-org=$(gh org list | gum choose --header "GitHub organization")
-blog info "Org: $org"
-author=$(gum input --value="@me" --prompt "Author: ")
-blog info "Author: $author"
-today=$(date +%F)
-gh search commits --author="$author" --sort="committer-date" --owner="$org" --json="repository,sha,commit" --limit 1000 | jq > ${org}.${author}.${today}.json
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
 
-blog info "wrote $org.$author.$today.json"
+
+SEARCH_INTERVAL = 2.1  # Stay below GitHub's authenticated search quota.
+_last_search = 0.0
+
+
+def command(*args, **kwargs):
+    return subprocess.check_output(args, text=True, **kwargs).strip()
+
+
+def timestamp(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def iso(value):
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def search(query, order="desc", page=1):
+    global _last_search
+    for attempt in range(4):
+        time.sleep(max(0, SEARCH_INTERVAL - (time.monotonic() - _last_search)))
+        _last_search = time.monotonic()
+        try:
+            result = json.loads(
+                command(
+                    "gh",
+                    "api",
+                    "--method",
+                    "GET",
+                    "search/commits",
+                    "-f",
+                    f"q={query}",
+                    "-f",
+                    "sort=committer-date",
+                    "-f",
+                    f"order={order}",
+                    "-f",
+                    "per_page=100",
+                    "-f",
+                    f"page={page}",
+                    stderr=subprocess.PIPE,
+                )
+            )
+        except subprocess.CalledProcessError as error:
+            message = error.stderr or ""
+            if attempt < 3 and (
+                "rate limit" in message.lower() or "HTTP 429" in message
+            ):
+                delay = 60 * (attempt + 1)
+                print(
+                    f"GitHub rate limited search; retrying in {delay}s...",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+                continue
+            raise RuntimeError(message.strip() or str(error)) from error
+        if not result.get("incomplete_results", False):
+            return result
+        if attempt < 3:
+            print("GitHub search was incomplete; retrying...", file=sys.stderr)
+            time.sleep(2**attempt)
+    raise RuntimeError(f"GitHub returned incomplete search results: {query}")
+
+
+def export_record(item):
+    """Keep the original gh search --json=repository,sha,commit format."""
+    repo = item["repository"]
+    owner = repo["owner"]
+    commit = dict(item["commit"])
+    for role in ("author", "committer"):
+        person = dict(commit[role])
+        person["date"] = (
+            datetime.fromisoformat(person["date"])
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
+        )
+        commit[role] = person
+    return {
+        "repository": {
+            "description": repo["description"] or "",
+            "fullName": repo["full_name"],
+            "id": repo["node_id"],
+            "isFork": repo["fork"],
+            "isPrivate": repo["private"],
+            "name": repo["name"],
+            "owner": {
+                "id": owner["node_id"],
+                "is_bot": owner["type"] == "Bot",
+                "login": owner["login"],
+                "type": owner["type"],
+                "url": owner["html_url"],
+            },
+            "url": repo["html_url"],
+        },
+        "sha": item["sha"],
+        "commit": {
+            "author": commit["author"],
+            "committer": commit["committer"],
+            "comment_count": commit["comment_count"],
+            "message": commit["message"],
+            "tree": {"sha": commit["tree"]["sha"]},
+        },
+    }
+
+
+def collect(org, author):
+    # Resolve @me explicitly for the REST search endpoint.
+    login = (
+        command("gh", "api", "user", "--jq", ".login") if author == "@me" else author
+    )
+    base = f"user:{org} author:{login}"
+    latest = search(base)
+    total = latest["total_count"]
+    if not total:
+        return []
+    earliest = search(base, "asc")
+    start = timestamp(earliest["items"][0]["commit"]["committer"]["date"])
+    end = timestamp(latest["items"][0]["commit"]["committer"]["date"])
+    records = {}
+
+    def fetch(start, end):
+        date_range = f"{iso(start)}..{iso(end)}"
+        query = f"{base} committer-date:{date_range}"
+        result = search(query)
+        count = result["total_count"]
+        if count > 1000:
+            seconds = int((end - start).total_seconds())
+            if not seconds:
+                raise RuntimeError(
+                    f"More than 1,000 commits share {iso(start)}; "
+                    "cannot export this search completely."
+                )
+            middle = start + timedelta(seconds=seconds // 2)
+            fetch(middle + timedelta(seconds=1), end)
+            fetch(start, middle)
+            return
+        if not count:
+            return
+        batch = result["items"]
+        for page in range(2, (count + 99) // 100 + 1):
+            result = search(query, page=page)
+            if result["total_count"] != count:
+                raise RuntimeError(
+                    "Search changed during pagination. Retry the export."
+                )
+            batch.extend(result["items"])
+        batch = [export_record(item) for item in batch]
+        if len(batch) != count:
+            raise RuntimeError(
+                f"Search changed or was incomplete for {date_range}: "
+                f"expected {count} commits, got {len(batch)}. Retry the export."
+            )
+        for item in batch:
+            key = (item["repository"]["fullName"], item["sha"])
+            records[key] = item
+        print(f"Fetched {len(records)} / {total} commits", file=sys.stderr)
+
+    fetch(start, end)
+    if len(records) != total:
+        raise RuntimeError(
+            f"Expected {total} unique commits, got {len(records)}. Retry the export."
+        )
+    return sorted(
+        records.values(),
+        key=lambda item: (
+            timestamp(item["commit"]["committer"]["date"]),
+            item["repository"]["fullName"],
+            item["sha"],
+        ),
+        reverse=True,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("org", nargs="?")
+    parser.add_argument("author", nargs="?", default="@me")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    org = args.org
+    author = args.author
+    if org is None:
+        orgs = command("gh", "org", "list")
+        org = command("gum", "choose", "--header", "GitHub organization", input=orgs)
+        author = command("gum", "input", "--value=@me", "--prompt", "Author: ")
+    if not org or not author:
+        parser.error("organization and author must not be empty")
+    output = args.output or Path(f"{org}.{author}.{datetime.now():%Y-%m-%d}.json")
+    records = collect(org, author)
+    # Keep an existing export intact if fetching or writing fails.
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=output.parent, delete=False
+        ) as f:
+            temporary = Path(f.name)
+            json.dump(records, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(temporary, output)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    print(f"Wrote {len(records)} commits to {output}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, subprocess.CalledProcessError, OSError, ValueError) as error:
+        sys.exit(f"contributions: {error}")
